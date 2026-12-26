@@ -10,7 +10,7 @@ BlueSCSI プロジェクトの公式ソフトウェアではありません。
 
 ## 動作確認環境
 
-X68000 XVI Compact / X68030 Compact + BlueSCSI (DB25)
+X68000 XVI / X68030 Compact + BlueSCSI (DB25)
 
 ## 準備
 
