@@ -1,0 +1,17 @@
+*.o
+*.d
+*.x
+*.map
+*.elf
+README.txt
+*.zip
+*.disk/
+*.xdf
+*.bin
+bluefd68_test.out/
+__pycache__/
+LICENSE.txt
+*.[xX][dD][fF]
+*.[hH][dD][mMsSfF]
+*.[dD][aA][tT]
+*.[dD][iI][mM]
