@@ -612,6 +612,11 @@ static void put(int x, int y, int color, const char *s)
     print(s);
 }
 
+static int is_lead(uint8_t c)           // 2 バイト文字の 1 バイト目か
+{
+    return (c >= 0x81 && c <= 0x9f) || c >= 0xe0;
+}
+
 // w 文字 (TB_PATH_SIZE まで) に揃えて表示する。表示できない文字は ? にする
 static void print_name(const char *s, int slash, int w)
 {
@@ -621,7 +626,13 @@ static void print_name(const char *s, int slash, int w)
         w = TB_PATH_SIZE;
     }
     for (; *s && n < w; s++) {
-        b[n++] = *s >= 0x20 && *s < 0x7f ? *s : '?';
+        if (is_lead(*s)) {                  // 半分だけになる文字は表示しない
+            if (n + 1 == w || s[1] == '\0') {
+                break;
+            }
+            b[n++] = *s++;
+        }
+        b[n++] = (uint8_t)*s >= 0x20 && *s != 0x7f ? *s : '?';
     }
     if (slash && n < w) {
         b[n++] = '/';
@@ -800,11 +811,6 @@ static int alnum(int c)                 // 英大文字か数字にする。そ�
 {
     c = upper(c);
     return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ? c : 0;
-}
-
-static int is_lead(uint8_t c)           // 2 バイト文字の 1 バイト目か
-{
-    return (c >= 0x81 && c <= 0x9f) || c >= 0xe0;
 }
 
 // name が s で始まるか。空白や記号は無視する

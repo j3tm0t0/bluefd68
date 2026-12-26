@@ -323,6 +323,15 @@ class Tests:
             need(lit(r), "明るくならない"); has(r, "yunkya2")
         with ThreadPoolExecutor(4) as ex:
             for f in [ex.submit(f) for f in (before, dark, wake, boot)]: f.result()
+    def t_sjis(self):
+        "名前を Shift_JIS で返すファームなら、日本語のフォルダを開いて起動できる。標準のファームでは ? になる"
+        x = (SHARED/"HALFLING.XDF").read_bytes()
+        make = {f"ゲーム/ソース表_{n}.XDF": x for n in "12"} | {"ゲーム/とてもとても長い日本語の名前がついている.XDF": x, "z.XDF": x}
+        r = self.run("sjis", make=make, press="enter,"+"-04,"*30+"down,down,"+SPACE, frames=900, PIX68K_TOOLBOX_SJIS="1")
+        has(r, r"\(3 disks\)", r"\[0\] \S+_1\.XDF", r"\[1\] \S+_2\.XDF")
+        r = self.run("sjis_boot", make=make, press="enter,"+"-04,"*30+"down,down,enter", PIX68K_TOOLBOX_SJIS="1")
+        has(r, r"yunkya2", r"A:\\>")
+        has(self.run("sjis_std", make=make, frames=600, keep_timeout=True), r">     \?\?\?/", r"\[ \] z\.XDF")
     def t_search_hold(self):
         "検索でリターンや ESC を押し続けても、起動しない"
         make = {f"{n}.XDF": bytes(1232 * 1024) for n in ("Apple", "Spy")}
