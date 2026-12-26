@@ -132,7 +132,8 @@ class Tests:
         data = (SHARED/"HALFLING.XDF").read_bytes()
         make = {f"g{i:02}.xdf": data for i in range(25)}
         make["a.txt"] = b"x"; make["Small.xdf"] = b"x"
-        r = self.run("list", make=make, press="up," + SPACE, frames=500)
+        r = self.run("list", make=make, press="up," + SPACE, frames=500, PIX68K_TOOLBOX_WRITE="1")
+        has(r, "writes go to the SD card")
         has(r, r"25 disks", r"> \[0\] g24\.xdf", r"  \[ \] g05\.xdf")
         need("mall" not in r.text and "a.txt" not in r.text and "g04" not in r.text, "余計な行がある")
     def t_select(self):
@@ -265,7 +266,7 @@ class Tests:
                 except OSError as e: err.append(str(e))
         th = threading.Thread(target=talk, daemon=True); th.start()
         s = bytearray(kw.pop("sram", self.sram)); s[0x111] = kw.pop("timeout", 30)
-        r = self.run(name, sram=bytes(s), keep_timeout=True, args=["--rs232c", f"tcp:{port}"], **kw)
+        r = self.run(name, sram=bytes(s), keep_timeout=True, args=["--rs232c", f"tcp:{port}", *kw.pop("args", ())], **kw)
         th.join(10)
         (r.dir/"serial.txt").write_text("".join(got))
         need(len(got) == len(steps) + 1, f"{err}")
@@ -307,6 +308,44 @@ class Tests:
         self.serial("serial_digits", [("cd 1234\r", r"OK /1234\r\n")], make={"1234/a.XDF": x, "b.XDF": x}, frames=1200)
         r, g = self.serial("serial_fail2", [("boot 0\r", r"ERR read error\r\n[^\n]*READY timeout=0.*\r\n"), ("exit\r", r"NORMAL BOOT\r\n")], make={"a.XDF": x}, frames=5000, PIX68K_TOOLBOX_FAIL="100")
         has(r, HUMAN)
+    def saved(self, name, env, want, saves, args=(), internal=False):
+        "sdwrite.xdf で書き込みを試し、画面の結果と、SD カードのファイルの中身を確かめる"
+        x = (BUILD/"sdwrite.xdf").read_bytes()
+        y = bytes(len(x))
+        new = [bytearray(x), bytearray(y)]
+        W = [(0, 0x4c, 1, 8, 1024), (0, 0x28, 0, 3, 8192), (0, 0x29, 0, 1, 100), (0, 0x2a, 1, 7, 1500), None, (1, 0x30, 0, 1, 1024), (0, 0x10, 0, 2, 20480)]
+        for i, w in enumerate(W):
+            if w and saves[w[0]]:
+                d, c, h, r, n = w
+                pos = (c*16 + h*8 + r - 1) * 1024
+                new[d][pos:pos+n] = bytes((i*37 + j*7 + (j >> 8)) & 255 for j in range(n))
+        r, g = self.serial(name, [("bootset 0\r", r"BOOT\r\n")], make={"W_1.XDF": x, "W_2.XDF": y}, frames=2600, args=args, internal=internal, **env)
+        need(g[-1].count("SAVE") == sum(saves), g[-1])
+        has(r, want, "sdcheck: done")
+        for i in range(2):
+            got = (r.dir/f"shared/W_{i+1}.XDF").read_bytes()
+            need(got == new[i], f"ディスク {i} の中身が違う")
+    def t_write(self):
+        "FD への書き込みが、SD カードのファイルの同じ位置に入る。断られてもやり直す"
+        with ThreadPoolExecutor(3) as ex:
+            for f in [ex.submit(self.saved, "write_later", dict(PIX68K_TOOLBOX_WRITE="1", PIX68K_TOOLBOX_WFAIL="3"), "write: WWEWEWW", (1, 1)),   # 書けなかった分は、次に書くときに書く
+                      ex.submit(self.saved, "write", dict(PIX68K_TOOLBOX_WRITE="1"), "write: WWWWEWW", (1, 1)),
+                      ex.submit(self.saved, "write_attn", dict(PIX68K_TOOLBOX_WRITE="1", PIX68K_TOOLBOX_ATTN="2"), "write: WWWWEWW", (1, 1))]: f.result()
+    def t_write_off(self):
+        "書き込みに対応していないファームでは、メモリだけに書き、ファイルは変わらない"
+        self.saved("write_off", {}, "write: WWWWEWW", (0, 0))
+    def t_write_fail(self):
+        "SD カードに書けなければ、ソフトにエラーを返す"
+        x = (BUILD/"sdwrite.xdf").read_bytes()
+        r, g = self.serial("write_fail", [("bootset 0\r", r"BOOT\r\n")], make={"W_1.XDF": x, "W_2.XDF": bytes(len(x))}, frames=2600, PIX68K_TOOLBOX_WRITE="2")
+        has(r, "write: EEEEEEE", "sdcheck: done")
+        need((r.dir/"shared/W_1.XDF").read_bytes() == x, "ファイルが変わった")
+    def t_write_roms(self):
+        "IPL ROM 1.1、1.2、1.3 (68030 と内蔵 SCSI) での書き込み"
+        if ROMS is None: return "ROMS が無い"
+        with ThreadPoolExecutor(3) as ex:
+            for f in [ex.submit(self.saved, f"write_{n}", dict(PIX68K_TOOLBOX_WRITE="1"), "write: WWWWEWW", (1, 1), args=["--ipl", ROMS/n, *a], internal=i) for n, a, i in
+                      (("IPLROMXV.DAT", [], False), ("IPLROMCO.DAT", [], False), ("IPLROM30.DAT", ["--cpu", "68030", "--clock", "25"], True))]: f.result()
     def t_blank(self):
         "3 分間操作がないと画面を暗くする。キーで戻り、そのキーでは起動しない"
         x = (SHARED/"HALFLING.XDF").read_bytes()

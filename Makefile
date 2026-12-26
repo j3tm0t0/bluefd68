@@ -55,21 +55,25 @@ $(B)/bluefd68.bin: $(MENU_OBJS) src/bluefd68.ld
 	$(CROSS)ld -T src/bluefd68.ld -Map $(B)/bluefd68_body.map -o $(B)/bluefd68.elf $(MENU_OBJS) `$(CC) -m68000 -print-libgcc-file-name`
 	$(CROSS)objcopy -O binary $(B)/bluefd68.elf $@
 
-$(B)/bluefd68_sram.o: $(B)/bluefd68.bin
+$(B)/bluefd68.pak: $(B)/bluefd68.bin tools/pack.py
+	python3 tools/pack.py $< $@
+
+$(B)/bluefd68_sram.o: $(B)/bluefd68.pak
 
 $(B)/bluefd68.x: $(B)/bluefd68_install.o $(B)/bluefd68_sram.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
 # 試験用のディスク。メニューから起動できたことを確かめ、CRC をシリアルに出す (sdcheck は再起動する。sdswap は入れ替えを見張る)
 # HALFLING には Halfling68k のリリースアーカイブを展開したディレクトリを指定する
-testdisks: $(B)/sdcheck.xdf $(B)/sdcheck0.xdf $(B)/sdswap.xdf
+testdisks: $(B)/sdcheck.xdf $(B)/sdcheck0.xdf $(B)/sdswap.xdf $(B)/sdwrite.xdf
 
 $(B)/sdcheck.x: $(B)/sdcheck.o
 	$(LD) $(LDFLAGS) -o $@ $^
 
 $(B)/sdcheck.xdf: SDCHECK_ARG = -r
 $(B)/sdswap.xdf: SDCHECK_ARG = -w
-$(B)/sdcheck.xdf $(B)/sdcheck0.xdf $(B)/sdswap.xdf: $(B)/sdcheck.x
+$(B)/sdwrite.xdf: SDCHECK_ARG = -s
+$(B)/sdcheck.xdf $(B)/sdcheck0.xdf $(B)/sdswap.xdf $(B)/sdwrite.xdf: $(B)/sdcheck.x
 	@test -n "$(HALFLING)" || { echo "usage: make testdisks HALFLING=<dir>"; exit 1; }
 	rm -rf $@.disk && mkdir $@.disk
 	cp $(B)/sdcheck.x $@.disk/SDCHECK.X

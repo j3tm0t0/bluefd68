@@ -65,12 +65,7 @@ start:
     cmp.l   %pc@(sum),%d2
     bne     9f
 
-    lea.l   %pc@(body),%a0
-    lea.l   LOAD,%a1
-1:
-    move.b  %a0@+,%a1@+
-    subq.l  #1,%d0
-    bne     1b
+    bsr     unpack
     cmpi.b  #2,0x0cbc               // 68020 以降なら命令キャッシュを消す
     bcs     2f
     moveq.l #3,%d1
@@ -86,9 +81,58 @@ start:
     movem.l %sp@+,%d0-%d7/%a0-%a6
     rts                             // ROM が標準の順番で起動を続ける
 
+// 本体を LOAD に展開する (形式は tools/pack.py)
+unpack:
+    lea.l   %pc@(body),%a0
+    lea.l   LOAD,%a1
+    moveq.l #0,%d0
+    move.w  %a0@+,%d0
+    lea.l   %a1@(%d0:l),%a2         // 終わり
+    moveq.l #-0x80,%d7              // 読んだビット (最後の 1 は、なくなった印)
+1:
+    cmpa.l  %a2,%a1
+    bcc     9f
+    bsr     getbit
+    bcs     2f
+    move.b  %a0@+,%a1@+
+    bra     1b
+2:
+    bsr     getnum
+    subq.l  #2,%d0
+    bcs     3f                      // 前回と同じ距離
+    lsl.l   #8,%d0
+    move.b  %a0@+,%d0
+    move.l  %d0,%d4
+    not.l   %d4                     // -(距離)
+3:
+    bsr     getnum                  // 長さ - 1
+    lea.l   %a1@(%d4:l),%a3
+4:
+    move.b  %a3@+,%a1@+
+    subq.l  #1,%d0
+    bcc     4b
+    bra     1b
+
+getnum:
+    moveq.l #1,%d0
+1:
+    bsr     getbit
+    bcc     9f
+    bsr     getbit
+    addx.l  %d0,%d0
+    bra     1b
+
+getbit:                             // C と X に次のビット
+    add.b   %d7,%d7
+    bne     9f
+    move.b  %a0@+,%d7
+    addx.b  %d7,%d7
+9:
+    rts
+
     .even
 body:
-    .incbin "bluefd68.bin"
+    .incbin "bluefd68.pak"
 body_end:
     .even
 bluefd68_image_end:

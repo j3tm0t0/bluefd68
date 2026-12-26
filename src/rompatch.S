@@ -2,7 +2,7 @@
  * Copyright (c) 2025 Yuichi Nakamura (@yunkya2)
  * Copyright (c) 2026 j3tm0t0 (ディスクの入れ替えキー、範囲の検査)
  *
- * xdfboot (https://github.com/yunkya2/xdfboot) の rompatch.S に、ディスクの入れ替えキーと範囲の検査を追加し、
+ * xdfboot (https://github.com/yunkya2/xdfboot) の rompatch.S に、ディスクの入れ替えキー、範囲の検査、SDカードへの書き込みを追加し、
  * _B_DRVCHK の ROM の呼び先を直したもの
  *
  * The MIT License (MIT)
@@ -96,6 +96,9 @@ new_iocs_tbl:
     .word   b_drvchk-.      // 0x4e _B_DRVCHK
     .word   b_eject-.       // 0x4f _B_EJECT
 
+    .global sd_handler
+    .global sd_slots
+    .global sd_id
     .global xdf_data
     .global drive_data
 
@@ -268,6 +271,10 @@ b_write:
     subq.l  #1,%d3
     bne     1b
 
+    move.l  %sp@(8),%d3
+    bsr     sd_write
+    bne     6f                      // SDカードに書けなかった
+
     movem.l %sp@+,%d1-%d3
     move.w  %d1,%d0                 // 書き込み正常終了
     andi.w  #0x0300,%d0             // ST0:コマンド正常終了
@@ -275,6 +282,13 @@ b_write:
     swap    %d0
     clr.w   %d0
     rts
+
+6:
+    movem.l %sp@+,%d1-%d3
+    move.w  %d1,%d0
+    andi.w  #0x0300,%d0             // ST0:異常終了 ST1:データエラー
+    ori.w   #0x4020,%d0
+    bra     5b
 
 7:
     movem.l %sp@+,%d1-%d3
@@ -293,6 +307,192 @@ b_write:
 9:
     move.l  %pc@(rom_iocs_org+4*0x5),%sp@-
     rts
+
+//////////////////////////////////////////////////////////////////////////////
+//  SDカードへの書き込み (xdfboot の rompatch.S に追加した部分)
+//
+//  メモリ上のディスクに書いたセクタを、BlueSCSI のファイルの同じ位置にも書く。
+//  起動したソフトの環境では SCSI IOCS が組み込まれていないことがあるので、ROM の処理を直接呼ぶ。
+
+    .equ    S_RESET,0
+    .equ    S_SELECT,1
+    .equ    S_CMDOUT,3
+    .equ    S_STSIN,6
+    .equ    S_MSGIN,7
+    .equ    S_PHASE,9
+    .equ    S_DATAOUTI,12
+    .equ    SD_SECTORS,8            // 1回に送るセクタ数
+
+// d0.l のディスクの、d2.l の位置から d3.l バイトを SDカードに書く。書けなければ Z を下ろす (d0 以外は変えない)
+sd_write:
+    movem.l %d1-%d7/%a0-%a4,%sp@-
+    lea.l   %pc@(xdf_data),%a0      // ディスクの番号
+    moveq.l #-1,%d6
+1:
+    addq.l  #1,%d6
+    cmp.l   %a0@+,%d0
+    bne     1b
+    move.b  %pc@(sd_slots),%d1
+    btst    %d6,%d1
+    beq     8f                      // メモリだけに書くディスク
+
+    lea.l   %pc@(sd_cdb),%a3
+    move.w  %d6,%d1                 // 前に書けなかった範囲があれば、合わせて書く (メモリとSDカードの中身を揃える)
+    lsl.w   #3,%d1
+    lea.l   %pc@(sd_failed),%a2
+    adda.w  %d1,%a2
+    move.b  %d6,%a3@(2)
+    move.l  %d0,%a4
+    move.l  %d2,%d5                 // セクタの途中から、または途中までなら、セクタ全体を書く
+    add.l   %d3,%d5
+    addi.l  #1023,%d5
+    moveq.l #10,%d0
+    lsr.l   %d0,%d5
+    lsr.l   %d0,%d2
+    tst.w   %a2@(2)
+    beq     1f
+    cmp.w   %a2@,%d2
+    bls     0f
+    move.w  %a2@,%d2
+0:
+    cmp.w   %a2@(2),%d5
+    bcc     1f
+    move.w  %a2@(2),%d5
+1:
+    move.w  %d2,%a2@                // 書き終わるまでは、書けなかったことにしておく
+    move.w  %d5,%a2@(2)
+    bset    #0,%a3@(sd_busy-sd_cdb)
+    bne     7f                      // 割り込みから、書き込みの途中に呼ばれた
+    move.w  %d5,%sp@-
+    move.w  %d2,%sp@-
+    sub.l   %d2,%d5                 // セクタ数
+    move.l  %d2,%d1
+    lsl.l   %d0,%d1
+    add.l   %d1,%a4                 // メモリの番地
+    add.w   %d2,%d2                 // 512バイト単位の位置
+2:
+    moveq.l #SD_SECTORS,%d7
+    cmp.l   %d7,%d5
+    bcc     3f
+    move.l  %d5,%d7
+3:
+    move.w  %d2,%a3@(4)
+    move.b  %d7,%d0
+    add.b   %d0,%d0
+    move.b  %d0,%a3@(6)
+    add.w   %d0,%d2
+    sub.l   %d7,%d5
+    moveq.l #10,%d0
+    lsl.l   %d0,%d7                 // バイト数
+    moveq.l #4-1,%d6                // バスリセットのあとの1回目は、必ず CHECK CONDITION になる
+4:
+    bsr     sd_command
+    beq     5f
+    dbra    %d6,4b
+    addq.l  #4,%sp
+    clr.b   %a3@(sd_busy-sd_cdb)
+7:
+    moveq.l #1,%d0
+    bra     9f
+5:
+    add.l   %d7,%a4
+    tst.l   %d5
+    bne     2b
+    move.l  %sp@+,%d0
+    cmp.l   %a2@,%d0
+    bne     6f                      // 書いている間に、割り込みからの分が増えた
+    clr.w   %a2@(2)
+6:
+    clr.b   %a3@(sd_busy-sd_cdb)
+8:
+    moveq.l #0,%d0
+9:
+    movem.l %sp@+,%d1-%d7/%a0-%a4   // フラグは変わらない
+    rts
+
+// a3 の CDB と a4 から d7.l バイトを送る。成功すれば Z を立てる (d0/d1/d3/d4/a1 を壊す)
+sd_command:
+    movem.l %d5-%d6,%sp@-
+    moveq.l #0,%d4
+    move.b  %pc@(sd_id),%d4
+    moveq.l #S_SELECT,%d1
+    bsr     sd_scsi
+    tst.l   %d0
+    bne     8f                      // 応答がない
+    moveq.l #10,%d3
+    move.l  %a3,%a1
+    moveq.l #S_CMDOUT,%d1
+    bsr     sd_scsi
+    addq.l  #1,%d0
+    beq     7f
+    st      %a3@(sd_status-sd_cdb)
+    moveq.l #0,%d6                  // データを送った
+1:
+    move.l  #0x100000,%d5           // SDカードの書き込みを待つ回数 (割り込み禁止でも終わるように、時計は使わない)
+    move.b  0x0cbc,%d0              // 速いCPUでは増やす
+    lsr.b   #1,%d0
+    lsl.l   %d0,%d5
+2:
+    moveq.l #S_PHASE,%d1
+    bsr     sd_scsi
+    tst.b   %d0
+    bmi     3f                      // REQ
+    subq.l  #1,%d5
+    bne     2b
+    bra     7f
+3:
+    andi.w  #7,%d0
+    beq     4f                      // データアウト
+    subq.w  #3,%d0
+    beq     5f                      // ステータス
+    subq.w  #4,%d0
+    bne     7f
+    lea.l   %a3@(sd_message-sd_cdb),%a1     // メッセージイン
+    moveq.l #S_MSGIN,%d1
+    bsr     sd_scsi
+    tst.l   %d0
+    bne     7f
+    tst.b   %a3@(sd_status-sd_cdb)
+    bra     9f
+4:
+    tst.w   %d6
+    bne     7f
+    moveq.l #1,%d6
+    move.l  %d7,%d3
+    move.l  %a4,%a1
+    moveq.l #S_DATAOUTI,%d1
+    bra     6f
+5:
+    cmpi.b  #0xff,%a3@(sd_status-sd_cdb)
+    bne     7f                      // もう受け取った
+    lea.l   %a3@(sd_status-sd_cdb),%a1
+    moveq.l #S_STSIN,%d1
+6:
+    bsr     sd_scsi
+    tst.l   %d0
+    beq     1b
+7:
+    moveq.l #S_RESET,%d1            // 途中で失敗した。バスを空ける
+    bsr     sd_scsi
+8:
+    moveq.l #1,%d0
+9:
+    movem.l %sp@+,%d5-%d6           // フラグは変わらない
+    rts
+
+sd_scsi:
+    move.l  %pc@(sd_handler),%sp@-
+    rts
+
+sd_handler:     .long   0           // SCSI IOCS の処理先
+sd_cdb:         .byte   0xd9,0x41,0,0,0,0,0,0,0,0
+sd_status:      .byte   0
+sd_message:     .byte   0
+sd_slots:       .byte   0           // SDカードにも書くディスク (bit0:0 ... bit6:6)
+sd_id:          .byte   0
+sd_busy:        .byte   0           // 書き込み中
+    .even
+sd_failed:      .space  8*8         // ディスクごとの、書けなかった範囲 (始まりのセクタ.w、終わり.w。終わりが 0 ならなし)
 
 //////////////////////////////////////////////////////////////////////////////
 

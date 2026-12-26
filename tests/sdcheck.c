@@ -2,6 +2,7 @@
  * sdcheck - メニューから起動した FD の中身を IOCS で全部読み、CRC32 を画面とシリアルに出す
  *
  * -r を付けると、表示したあと再起動する。
+ * -s を付けると、代わりに書き込みを試す。
  * -w を付けると、代わりにディスクの入れ替えとキー入力を見張って表示する (E キーで排出、L で排出禁止、U で許可)。
  * ディスクは最後のセクタの先頭 1 文字で区別する。
  *
@@ -74,9 +75,40 @@ static void watch(void)
     }
 }
 
+// いろいろな位置と長さで書き、読み直して比べる (試験側は、書いたあとの XDF を同じ内容と比べる)
+static void write_test(void)
+{
+    static const struct { int drive, pos, len; } w[] = {
+        { 0, 0x034c0108, 1024 }, { 0, 0x03280003, 8 * 1024 }, { 0, 0x03290001, 100 }, { 0, 0x032a0107, 1500 }, { 0, 0x034c0108, 2048 }, { 1, 0x03300001, 1024 }, { 0, 0x03100002, 20 * 1024 },
+    };
+    static uint8_t back[20 * 1024], buf[20 * 1024];
+    char msg[80];
+    char *p = msg + sprintf(msg, "write: ");
+    for (int i = 0; i < sizeof(w) / sizeof(w[0]); i++) {
+        int pda = 0x9070 | (w[i].drive << 8);
+        for (int j = 0; j < w[i].len; j++) {
+            buf[j] = i * 37 + j * 7 + (j >> 8);
+        }
+        int err = _iocs_b_write(pda, w[i].pos, w[i].len, buf) & 0xc0000000;
+        memset(back, 0, sizeof(back));
+        if (!err) {
+            _iocs_b_read(pda, w[i].pos, w[i].len, back);
+        }
+        *p++ = err ? 'E' : memcmp(buf, back, w[i].len) ? '!' : 'W';
+    }
+    strcpy(p, "\n");
+    out(msg);
+}
+
 int main(int argc, char **argv)
 {
     char msg[80];
+
+    if (argc > 1 && strcmp(argv[1], "-s") == 0) {
+        write_test();
+        out("sdcheck: done\n");
+        return 0;
+    }
 
     if (argc > 1 && strcmp(argv[1], "-w") == 0) {
         watch();

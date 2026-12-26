@@ -4,6 +4,7 @@
  * The MIT License (MIT)
  */
 
+#include <stddef.h>
 #include <x68k/iocs.h>
 #include "toolbox.h"
 
@@ -223,6 +224,14 @@ int tb_read(int id, int index, uint32_t block, int nblocks, void *buf, int len, 
 {
     const uint8_t cdb[10] = { 0xd1, index, block >> 24, block >> 16, block >> 8, block, nblocks };
     return command_retry(id, cdb, 10, buf, len, dma);
+}
+
+// index 番のファイルを、書き込み用に slot 番で開く (書き込みに対応したファームだけ。0 以外なら書き込めない)
+// slot が TB_CLOSE_ALL なら、開いているものをすべて閉じる
+int tb_write_open(int id, int index, int slot)
+{
+    const uint8_t cdb[10] = { 0xd9, 0x40, index, slot };
+    return command_retry(id, cdb, 10, NULL, 0, 0);
 }
 
 uint32_t tb_size(const struct tb_entry *e)

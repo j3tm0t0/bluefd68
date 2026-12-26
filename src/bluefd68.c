@@ -52,7 +52,7 @@ struct drive_data {                     // rompatch.S と同じ並び
     uint8_t reserved;
 };
 
-extern char rom_patch[], rom_patch_end[], xdf_data[], drive_data[];
+extern char rom_patch[], rom_patch_end[], xdf_data[], drive_data[], sd_handler[], sd_slots[], sd_id[];
 
 int can_read(uint32_t addr);
 int probe_mem(uint32_t addr);
@@ -69,6 +69,7 @@ static char cwd[TB_PATH_SIZE];          // 今見ているフォルダ
 static int dir_changed;                 // 既定のフォルダから切り替えた
 static int base_len;                    // 既定のフォルダの名前の長さ
 static int scsi_id;
+static int can_save;                    // FD への書き込みを SD カードのファイルにも書ける (ファームと設定による)
 static uint32_t mem_top;                // 実際に付いているメモリの末尾
 static uint8_t auto_order[MAX_DISKS];      // 自動起動する entry の番号
 static int n_auto;
@@ -760,6 +761,9 @@ static void draw_title(void)
     ui_fill(SIDE_X - 2, SIDE_W + 4, LIST_Y * 16 - 6, ROWS * 16 + 12, UI_PANEL);
     ui_fill(SIDE_X - 2, SIDE_W + 4, LIST_Y * 16 - 8, 2, UI_CURSOR);
     put(SIDE_X, LIST_Y, UI_SUB, "FLOPPY DRIVES");
+    if (can_save) {
+        put(SIDE_X + 16, LIST_Y, UI_MARK, "writes go to the SD card");
+    }
     put(SIDE_X, LIST_Y + 4, UI_SUB, "WAITING");
     put(SIDE_X, LIST_Y + 12, UI_SUB, "MEMORY");
     put(SIDE_X, LIST_Y + 16, UI_SUB, "SWAP DISKS AFTER BOOT");
@@ -1376,6 +1380,15 @@ static const char *boot(uint32_t old_iocs)
                 return "read error";
             }
         }
+        if (can_save) {
+            int ok = tb_write_open(scsi_id, e->index, i) == 0;
+            if (ok) {
+                *(uint8_t *)(patch + (sd_slots - rom_patch)) |= 1 << i;
+                ser_num("SAVE ", i);
+                ser_line("", "");
+            }
+            put(23, 16, ok ? UI_SUB : UI_MARK, ok ? "writes go to the SD card  " : "writes are not saved to SD");
+        }
         xdf[i] = image;
         image += XDF_SIZE;
     }
@@ -1385,6 +1398,8 @@ static const char *boot(uint32_t old_iocs)
     }
     drive[0].xdf_ptr = xdf[0];
     drive[1].xdf_ptr = xdf[1];
+    *(uint32_t *)(patch + (sd_handler - rom_patch)) = *(volatile uint32_t *)(0x400 + 0xf5 * 4);
+    *(uint8_t *)(patch + (sd_id - rom_patch)) = scsi_id;
 
     reset_dir();
     ser_line("BOOT", "");
@@ -1437,10 +1452,19 @@ void menu_main(void)
         while (mem_top < MEM_MAX && probe_mem(mem_top)) {
             mem_top += MEM_1MB;
         }
+        // 前回の起動で開いたファイルがあれば、ここで閉じる
+        int r = has_dirs ? tb_write_open(scsi_id, 0, TB_CLOSE_ALL) : 1;
+        can_save = r == 0;
+        if (r < 0) {
+            recover();
+        }
         read_auto();
         ui_begin();
         while (select_disks() > 0) {
             const char *msg = boot(old_iocs);
+            if (can_save) {
+                tb_write_open(scsi_id, 0, TB_CLOSE_ALL);
+            }
             show_message(msg, !auto_boot);
             if (auto_boot) {                // 自動起動に失敗したら、通常の起動に進む
                 break;
