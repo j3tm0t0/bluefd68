@@ -23,7 +23,7 @@ def u32(d, o): return struct.unpack(">I", d[o:o+4])[0]
 
 class Run:
     """1 回分の実行。sram は入力の SRAM (bytes)、text は最後の画面、after は終わったあとの SRAM"""
-    def __init__(self, dir, hds, sram, files=(), press="", frames=1500, ram=12, toolbox=True, args=(), press_after=420, internal=False, **extra):
+    def __init__(self, dir, hds, sram, files=(), press="", frames=1500, ram=12, toolbox=True, args=(), press_after=420, internal=False, readonly=(), **extra):
         dir.mkdir(parents=True)
         shutil.copy(hds, dir/"d.hds")
         (dir/"s.dat").write_bytes(sram)
@@ -34,6 +34,8 @@ class Run:
         for name, data in extra.pop("make", {}).items():
             (dir/"shared"/name).parent.mkdir(parents=True, exist_ok=True)
             (dir/"shared"/name).write_bytes(data)
+        for name in readonly:
+            (dir/"shared"/name).chmod(0o444)
         e = dict(os.environ, SDL_VIDEODRIVER="dummy", **extra)
         if toolbox:
             e["PIX68K_TOOLBOX_DIR"] = str(dir/"shared")
@@ -340,6 +342,19 @@ class Tests:
         r, g = self.serial("write_fail", [("bootset 0\r", r"BOOT\r\n")], make={"W_1.XDF": x, "W_2.XDF": bytes(len(x))}, frames=2600, PIX68K_TOOLBOX_WRITE="2")
         has(r, "write: EEEEEEE", "sdcheck: done")
         need((r.dir/"shared/W_1.XDF").read_bytes() == x, "ファイルが変わった")
+    def t_write_protect(self):
+        "読み取り専用のディスクには書かず、読み込んでいる間、残らないことを画面に出す"
+        x = (BUILD/"sdwrite.xdf").read_bytes()
+        def shown(ro, want):
+            for f in range(422, 446, 3):
+                r = self.run(f"protect_{ro}_{f}", make={"W.XDF": x}, press="enter", frames=f, PIX68K_TOOLBOX_WRITE="1", readonly=["W.XDF"] * ro)
+                if "Loading" in r.text or "1 of 1" in r.text:
+                    return has(r, want)
+            raise AssertionError("読み込み中の画面がない")
+        with ThreadPoolExecutor(3) as ex:
+            fs = [ex.submit(shown, 1, r"\n {20,}writes are not saved to SD"), ex.submit(shown, 0, r"\n {20,}writes go to the SD card"),
+                  ex.submit(self.saved, "protect", dict(PIX68K_TOOLBOX_WRITE="1", readonly=["W_1.XDF"]), "write: WWWWEWW", (0, 1))]
+            for f in fs: f.result()
     def t_write_roms(self):
         "IPL ROM 1.1、1.2、1.3 (68030 と内蔵 SCSI) での書き込み"
         if ROMS is None: return "ROMS が無い"

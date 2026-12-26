@@ -1363,6 +1363,15 @@ static const char *boot(uint32_t old_iocs)
         print_num(n_order);
         put(23, 14, UI_TEXT, "");
         print_name(e->name, 0, 50);
+        if (can_save) {                 // 読んでいる間、残るかどうかが見えるように先に開く
+            int ok = tb_write_open(scsi_id, e->index, i) == 0;
+            if (ok) {
+                *(uint8_t *)(patch + (sd_slots - rom_patch)) |= 1 << i;
+                ser_num("SAVE ", i);
+                ser_line("", "");
+            }
+            put(23, 15, ok ? UI_SUB : UI_MARK, ok ? "writes go to the SD card  " : "writes are not saved to SD");
+        }
         ui_fill(23, 50, 16 * 16, 12, UI_BACK);
         int r = load_xdf(e, image, max, 1);
         if (r != 0) {                   // DMA で失敗したらプログラム転送でやり直す
@@ -1379,15 +1388,6 @@ static const char *boot(uint32_t old_iocs)
                 set_result(BLUEFD68_R_READ_ERROR);
                 return "read error";
             }
-        }
-        if (can_save) {
-            int ok = tb_write_open(scsi_id, e->index, i) == 0;
-            if (ok) {
-                *(uint8_t *)(patch + (sd_slots - rom_patch)) |= 1 << i;
-                ser_num("SAVE ", i);
-                ser_line("", "");
-            }
-            put(23, 16, ok ? UI_SUB : UI_MARK, ok ? "writes go to the SD card  " : "writes are not saved to SD");
         }
         xdf[i] = image;
         image += XDF_SIZE;
