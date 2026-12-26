@@ -153,6 +153,8 @@ BOOT
 make
 ```
 
+`build/bluefd68.x` ができます。
+
 自動試験 (`tests/bluefd68_test.py`) には、BlueSCSI の Toolbox を模擬する機能を足した pix68k と、手元で用意した ROM や Human68k のディスクイメージが必要です。この pix68k は公開していません。必要なものは `tests/bluefd68_test.py` の先頭に書いてあります。
 
 ## 謝辞
@@ -168,4 +170,4 @@ MIT ライセンス ([LICENSE](LICENSE))
 * Copyright (c) 2025 Yuichi Nakamura (@yunkya2)
 * Copyright (c) 2026 j3tm0t0
 
-FD の代わりにメモリ上のディスクイメージを読み書きする部分 (`rompatch.S`) は、Yuichi Nakamura さんの [xdfboot](https://github.com/yunkya2/xdfboot) のコードに、ディスクの入れ替えキーの追加と修正を加えたものです。`md2txtconv.py` と `Makefile` も xdfboot のものを元にしています。
+FD の代わりにメモリ上のディスクイメージを読み書きする部分 (`src/rompatch.S`) は、Yuichi Nakamura さんの [xdfboot](https://github.com/yunkya2/xdfboot) のコードに、ディスクの入れ替えキーの追加と修正を加えたものです。`tools/md2txtconv.py` と `Makefile` も xdfboot のものを元にしています。

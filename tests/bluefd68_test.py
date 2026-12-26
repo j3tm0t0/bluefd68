@@ -6,13 +6,14 @@ ROM、Human68k、XDF はこの repo に入れない。環境変数で場所を�
   KIT     test.hds (Human68k 入り)、SCSIEXROM.dat、s0.dat (SRAM)、hdsadd.py、setauto.py のあるディレクトリ
   ROMS    IPLROMXV.DAT、IPLROMCO.DAT、IPLROM30.DAT のあるディレクトリ (無ければ版違いの試験を省く)
   SHARED  HALFLING.XDF と、任意で GAME1.XDF / GAME2.XDF / HUMAN302.XDF のあるディレクトリ
+先に make all testdisks HALFLING=<dir> を実行しておく。
 usage: tests/bluefd68_test.py [-o 出力先] [試験名...]
 """
 import argparse, os, re, shutil, socket, struct, subprocess, sys, threading, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-TOP = Path(__file__).resolve().parent.parent
+BUILD = Path(__file__).resolve().parent.parent/"build"
 env = lambda n: Path(os.environ[n]).expanduser() if n in os.environ else None
 PIX68K, KIT, ROMS, SHARED = (env(n) for n in ("PIX68K", "KIT", "ROMS", "SHARED"))
 MB = 1 << 20
@@ -158,7 +159,7 @@ class Tests:
         has(r, r"\[0\] g \(Disk A\)", r"> \[ \] g \(Disk B\)")
     def t_set_boot(self):
         "1 枚目でリターンを押すだけで 2 枚とも読める"
-        d = [(TOP/"sdcheck0.xdf").read_bytes(), (SHARED/"HALFLING.XDF").read_bytes()]
+        d = [(BUILD/"sdcheck0.xdf").read_bytes(), (SHARED/"HALFLING.XDF").read_bytes()]
         r = self.run("set_boot", make={"CHECK-1.XDF": d[0], "CHECK-2.XDF": d[1]}, press="enter", frames=2500)
         has(r, "sdcheck: done", "range: REEEEE", *(rf"drive {i}: crc32 {zlib.crc32(x):08X}" for i, x in enumerate(d)))
     def t_set_memory(self):
@@ -169,11 +170,11 @@ class Tests:
         has(r, r"\[0\] G_1", r"\[1\] G_2", r"\[ \] G_3")
     def t_set_auto(self):
         "自動起動に 1 枚目だけを書いても、2 枚目が入る"
-        d = [(TOP/"sdcheck0.xdf").read_bytes(), (SHARED/"HALFLING.XDF").read_bytes()]
+        d = [(BUILD/"sdcheck0.xdf").read_bytes(), (SHARED/"HALFLING.XDF").read_bytes()]
         r = self.run("set_auto", sram=self.auto("CHECK_1.XDF"), make={"CHECK_1.XDF": d[0], "CHECK_2.XDF": d[1]}, frames=2500)
         has(r, "sdcheck: done", "range: REEEEE", *(rf"drive {i}: crc32 {zlib.crc32(x):08X}" for i, x in enumerate(d)))
     def swap(self, name, **kw):
-        base = bytearray((TOP/"sdswap.xdf").read_bytes())
+        base = bytearray((BUILD/"sdswap.xdf").read_bytes())
         make = {}
         for i in "012":                         # 最後のセクタの先頭で区別する
             base[-1024] = ord(i)
@@ -364,7 +365,7 @@ class Tests:
         has(r, r"SD:/  ", r">     D2/")
     def t_dir_boot(self):
         "2 段目のフォルダの組を起動する。1 段目に同じ名前があっても混ざらない"
-        d = [(TOP/"sdcheck0.xdf").read_bytes(), (SHARED/"HALFLING.XDF").read_bytes()]
+        d = [(BUILD/"sdcheck0.xdf").read_bytes(), (SHARED/"HALFLING.XDF").read_bytes()]
         make = {"A/B/G (Disk A).hdm": d[0], "A/B/G (Disk B).hdm": d[1], "A/G (Disk B).hdm": d[0], "G (Disk B).hdm": d[0]}
         r = self.run("dir_boot", make=make, press="enter,down,enter,down,enter", frames=2700)
         has(r, "sdcheck: done", "range: REEEEE", *(rf"drive {i}: crc32 {zlib.crc32(x):08X}" for i, x in enumerate(d)))
@@ -434,7 +435,7 @@ class Tests:
         return bytes(s)
     def t_auto(self):
         "2 枚を自動起動し、全部のトラックを読んだ CRC が元の XDF と合う。設定は残る"
-        d = [(TOP/"sdcheck0.xdf").read_bytes(), (SHARED/"HALFLING.XDF").read_bytes()]
+        d = [(BUILD/"sdcheck0.xdf").read_bytes(), (SHARED/"HALFLING.XDF").read_bytes()]
         r = self.run("auto", sram=self.auto("check.xdf", "SECOND.XDF"), frames=2500,
                      make={"CHECK.XDF": d[0], "second.xdf": d[1], "A.XDF": d[1]})
         has(r, "sdcheck: done", "range: REEEEE", *(rf"drive {i}: crc32 {zlib.crc32(x):08X}" for i, x in enumerate(d)))
@@ -475,7 +476,7 @@ class Tests:
         "bluefd68 -n で設定 → 1 回だけ起動 → シリアルに CRC → 再起動 → 通常の起動。キー操作なし"
         r = self.run("auto_once_set", hds=self.once_hds, press="esc", files=["HALFLING.XDF"], frames=1800)
         need(r.after[0x122] == 1 and r.after[0x124:0x12f] == b"sdcheck.xdf", "設定されていない")
-        data = (TOP/"sdcheck.xdf").read_bytes()
+        data = (BUILD/"sdcheck.xdf").read_bytes()
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
         got = []
@@ -531,7 +532,7 @@ def make_hds(out, name, bat):
     hds, b = out/f"{name}.hds", out/f"{name}.bat"
     shutil.copy(KIT/"test.hds", hds)
     b.write_bytes(bat)
-    for c in ([KIT/"hdsadd.py", hds, "BLUEFD68.X", TOP/"bluefd68.x"], [KIT/"setauto.py", hds, b]):
+    for c in ([KIT/"hdsadd.py", hds, "BLUEFD68.X", BUILD/"bluefd68.x"], [KIT/"setauto.py", hds, b]):
         subprocess.run([sys.executable, *map(str, c)], check=True, stdout=subprocess.DEVNULL)
     return hds
 
