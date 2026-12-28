@@ -96,6 +96,39 @@ static void write_test(void)
         }
         *p++ = err ? 'E' : memcmp(buf, back, w[i].len) ? '!' : 'W';
     }
+    // 破損データの読み書きも、普通の読み書きと同じに働く (このトラックは次のフォーマットで消える)
+    {
+        static uint8_t deleted[1024];
+        for (int j = 0; j < 1024; j++) {
+            deleted[j] = j * 5 + 1;
+            back[j] = 0;
+        }
+        int err = _iocs_b_writed(0x9070, 0x03200103, 1024, deleted) & 0xc0000000;
+        _iocs_b_readdl(0x9070, 0x03200103, 1024, back);
+        int same = 1;
+        for (int j = 0; j < 1024; j++) {
+            same &= back[j] == deleted[j];
+        }
+        *p++ = err ? 'E' : same ? 'D' : '!';
+    }
+
+    // フォーマット: 1 トラックを 0xe5 で埋める。セクタ長や番号が標準と違うものは断る
+    for (int i = 0; i < 3; i++) {
+        static uint8_t id[8][4];
+        for (int j = 0; j < 8; j++) {
+            id[j][0] = 0x20;
+            id[j][1] = 1;
+            id[j][2] = (j * 3) % 8 + 1 + (i == 1);
+            id[j][3] = 3;
+        }
+        int err = _iocs_b_format(0x9070, (i == 2 ? 0x02200100 : 0x03200100) | 0xe5, sizeof(id), id) & 0xc0000000;
+        _iocs_b_read(0x9070, 0x03200101, 8 * 1024, back);
+        int same = 1;
+        for (int j = 0; j < 8 * 1024; j++) {
+            same &= back[j] == 0xe5;
+        }
+        *p++ = err ? 'E' : same ? 'F' : '!';
+    }
     strcpy(p, "\n");
     out(msg);
 }

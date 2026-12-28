@@ -43,6 +43,9 @@
 #define KEY_DOWN        0x3e
 #define KEY_ENTER       0x4e
 #define KEY_SLASH       0x33
+#define KEY_F1          0x63
+#define KEY_F2          0x64
+#define KEY_F5          0x67
 
 struct drive_data {                     // rompatch.S と同じ並び
     uint32_t xdf_ptr;
@@ -243,8 +246,8 @@ static int same(uint32_t addr, const char *s);
 
 static int is_command(const char *s)
 {
-    static const char *const names[] = { "ls", "cd", "boot", "bootset", "exit" };
-    for (int i = 0; i < 5; i++) {
+    static const char *const names[] = { "ls", "cd", "boot", "bootset", "eject", "new", "exit" };
+    for (int i = 0; i < 7; i++) {
         const char *p = s;
         const char *q = names[i];
         while (*q && (*p | 0x20) == *q) {
@@ -710,6 +713,45 @@ static void draw_side(void)
     print_name("", 0, 14);
 }
 
+// 本体の FD ドライブにディスクが入っているか
+static int real_disk(int drive)
+{
+    return (_iocs_b_drvchk(0x9070 | drive << 8, 9) & 2) != 0;
+}
+
+static int real_drawn;                  // 描いた状態 (bit0:ドライブ0 bit1:ドライブ1、-1:描いていない)
+
+static void draw_real(void)
+{
+    int now = real_disk(0) | real_disk(1) << 1;
+    if (now == real_drawn) {
+        return;
+    }
+    real_drawn = now;
+    for (int i = 0; i < 2; i++) {
+        char b[] = "0: ";
+        b[0] += i;
+        put(SIDE_X + i * 14, LIST_Y + 11, now >> i & 1 ? UI_MARK : UI_SUB, b);
+        put(SIDE_X + i * 14 + 3, LIST_Y + 11, now >> i & 1 ? UI_TEXT : UI_SUB, now >> i & 1 ? "disk in " : "no disk ");
+    }
+}
+
+// 本体の FD ドライブからディスクを出す。できなければ理由を返す
+static const char *eject_real(int drive)
+{
+    if (!real_disk(drive)) {
+        return drive ? "no disk in the real drive 1" : "no disk in the real drive 0";
+    }
+    _iocs_b_eject(0x9070 | drive << 8);
+    struct iocs_time t = _iocs_ontime();
+    while (real_disk(drive)) {
+        if (elapsed(t.sec) >= 200) {
+            return "the disk did not come out";
+        }
+    }
+    return NULL;
+}
+
 static void draw(int cur, int top)
 {
     ui_fill(LIST_X - 1, LIST_W, LIST_Y * 16, ROWS * 16, UI_PANEL);      // 前のカーソルを消す
@@ -765,6 +807,9 @@ static void draw_title(void)
         put(SIDE_X + 16, LIST_Y, UI_MARK, "writes go to the SD card");
     }
     put(SIDE_X, LIST_Y + 4, UI_SUB, "WAITING");
+    put(SIDE_X, LIST_Y + 10, UI_SUB, "REAL FD DRIVES (F1/F2: eject)");
+    real_drawn = -1;
+    draw_real();
     put(SIDE_X, LIST_Y + 12, UI_SUB, "MEMORY");
     put(SIDE_X, LIST_Y + 16, UI_SUB, "SWAP DISKS AFTER BOOT");
     _iocs_b_locate(SIDE_X, LIST_Y + 17);
@@ -785,6 +830,10 @@ static void draw_title(void)
         help("Left/BS", "parent folder");
     }
     help("ESC", "normal boot");
+    help("F1/F2", "eject real FD");
+    if (can_save) {
+        help("F5", "new blank disk");
+    }
 }
 
 // 中央の枠
@@ -809,6 +858,138 @@ static void show_message(const char *msg, int wait)
         flush_keys();
         _iocs_b_keyinp();
     }
+}
+
+// フォーマット済みの空のディスクの中身を、name に書く。できたら 1
+static int write_blank(const char *name, int dma)
+{
+    static uint8_t block[8192];
+    static const char boot[] =          // 起動すると、文字を出して止まる
+        "\x60\x3c\x90" "BLUEFD68"
+        "\0\x04\x01\x01\0\x02\xc0\0\xd0\x04\xfe\x02\0\x08\0\x02\0"      // 1232KB の BPB
+        "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0" "           " "FAT12   "
+        "\x43\xfa\0\x08"               // lea 文字列(pc),a1
+        "\x70\x21\x4e\x4f"             // _B_PRINT
+        "\x60\xfe"                      // bra *
+        "\x1aThis disk has no system.";
+    _Static_assert(sizeof(boot) == 0x48 + 26, "boot");
+
+    ui_fill(23, 50, 16 * 16, 12, UI_BACK);
+    if (tb_create(scsi_id, name) != 0) {
+        return 0;
+    }
+    memset(block, 0, sizeof(block));
+    memcpy(block, boot, sizeof(boot));
+    for (int i = 1; i <= 3; i += 2) {       // FAT は 2 セクタずつ 2 個
+        block[i * 1024] = 0xfe;
+        block[i * 1024 + 1] = block[i * 1024 + 2] = 0xff;
+    }
+    for (uint32_t pos = 0; pos < XDF_SIZE; pos += sizeof(block)) {
+        if (pos == sizeof(block)) {
+            memset(block, 0, sizeof(block));
+        }
+        if (tb_append(scsi_id, block, sizeof(block), dma) != 0) {
+            tb_create_end(scsi_id);
+            return 0;
+        }
+        ui_fill(23, 50 * (pos / sizeof(block) + 1) / (XDF_SIZE / sizeof(block)), 16 * 16, 12, UI_CURSOR);
+    }
+    return tb_create_end(scsi_id) == 0;
+}
+
+// フォーマット済みの空のディスクを作り、カーソルの位置を cur に入れる。できなければ理由を返す
+// ask なら、作る前に確かめる (やめたときは "" を返す)
+static const char *new_disk(int *cur, int ask)
+{
+    char name[] = "BLANK01.XDF";
+    const char *msg = "can't read the folder";
+    int n = 0;
+
+    if (!can_save) {
+        return "needs a firmware that saves to the SD card";
+    }
+    // 名前を調べるので、XDF 以外も含めて読み直す。100 個を超えると、フォルダを開けなくなる
+    int count = tb_count(scsi_id);
+    if (count < 0 || tb_list(scsi_id, entry, count) != 0) {
+        recover();
+        goto end;
+    }
+    if (count >= TB_MAX_FILES) {
+        msg = "too many files in this folder (max 100)";
+        goto end;
+    }
+    for (n = 1; n < 100; n++) {
+        int i;
+        name[5] = '0' + n / 10;
+        name[6] = '0' + n % 10;
+        for (i = 0; i < count; i++) {
+            entry[i].name[32] = '\0';
+            if (compare(entry[i].name, name) == 0) {
+                break;
+            }
+        }
+        if (i == count) {
+            break;
+        }
+    }
+    if (n == 100) {
+        msg = "too many blank disks";
+        n = 0;
+        goto end;
+    }
+    draw_box();
+    if (ask) {
+        put(23, 13, UI_TEXT, "create a blank disk here?");
+        put(23, 14, UI_MARK, name);
+        _iocs_b_locate(23, 16);
+        help("Return", "create");
+        help("ESC", "cancel");
+        flush_keys();
+        int key;
+        do {
+            key = get_key();
+        } while (key != KEY_RETURN && key != KEY_ENTER && key != KEY_ESC);
+        wait_release(key);
+        if (key == KEY_ESC) {
+            msg = "";
+            n = 0;
+            goto end;
+        }
+        draw_box();
+    }
+    put(23, 13, UI_SUB, "creating");
+    put(23, 14, UI_TEXT, name);
+    if (!write_blank(name, 1)) {            // DMA で失敗したらプログラム転送でやり直す
+        recover();
+        if (!write_blank(name, 0)) {
+            recover();
+            n = 0;                          // 途中までのファイルが残ることがある (大きさが違うので、一覧には出ない)
+            static char failed[] = "failed, delete BLANK00.XDF on the SD card";
+            memcpy(failed + 15, name, sizeof(name) - 1);
+            msg = failed;
+        }
+    }
+end:
+    if (read_list() < 0) {
+        recover();
+        if (read_list() < 0) {
+            n_files = 0;
+            return "can't read the folder";
+        }
+    }
+    if (*cur >= n_files) {
+        *cur = 0;
+    }
+    if (n == 0) {
+        return msg;
+    }
+    for (int i = 0; i < n_files; i++) {
+        if (entry[i].is_file && compare(entry[i].name, name) == 0) {
+            *cur = i;
+            return NULL;
+        }
+    }
+    return msg;
 }
 
 static int alnum(int c)                 // 英大文字か数字にする。それ以外は 0
@@ -1057,10 +1238,31 @@ static int command(char *p, int *cur)
         }
         return CMD_BOOT;
     }
+    if (compare(name, "eject") == 0) {
+        int i = number(&p);
+        const char *msg = i < 0 || i > 1 || *p != '\0' ? "usage: eject 0 | eject 1" : eject_real(i);
+        if (msg) {
+            ser_error(msg);
+        } else {
+            ser_line("OK", "");
+        }
+        return CMD_DONE;
+    }
+    if (compare(name, "new") == 0) {
+        const char *msg = *p != '\0' ? "usage: new" : new_disk(cur, 0);
+        n_order = 0;                        // 番号が変わる
+        if (msg) {
+            ser_error(msg);
+        } else {
+            ser_num("OK ", *cur);
+            ser_line(" ", entry[*cur].name);
+        }
+        return n_files > 0 ? CMD_MOVED : CMD_EXIT;
+    }
     if (compare(name, "exit") == 0) {
         return CMD_EXIT;
     }
-    ser_error("commands: ls | cd N|NAME | boot N [N..] | bootset N | exit");
+    ser_error("commands: ls | cd N|NAME | boot N [N..] | bootset N | eject 0/1 | new | exit");
     return CMD_DONE;
 }
 
@@ -1127,7 +1329,12 @@ static int select_disks(void)
         char *line = NULL;
         int contrast = -1;                  // 暗くする前の明るさ (-1:暗くしていない)
         int idle = _iocs_ontime().sec;
+        int polled = idle;
         while ((key = get_key()) == 0 && (line = ser_read()) == NULL) {
+            if (elapsed(polled) >= 50) {    // 本体のドライブの出し入れを画面に出す
+                polled = _iocs_ontime().sec;
+                draw_real();
+            }
             if (contrast < 0 && elapsed(idle) >= BLANK_TIME * 100) {
                 contrast = _iocs_contrast(-1) & 15;
                 _iocs_contrast(0);
@@ -1294,6 +1501,45 @@ static int select_disks(void)
                 n_order = disk_set(cur, order);
             }
             return n_order;
+        case KEY_F1:
+        case KEY_F2: {
+            const char *msg = eject_real(key - KEY_F1);
+            if (msg) {
+                show_message(msg, 1);
+                draw_title();
+                drawn_top = -1;
+            }
+            wait_release(key);
+            break;
+        }
+        case KEY_F5: {
+            wait_release(key);
+            char picked[MAX_DISKS][sizeof(entry[0].name)];     // 番号が変わるので、選んだディスクは名前で覚える
+            int n = n_order;
+            for (int i = 0; i < n; i++) {
+                memcpy(picked[i], entry[order[i]].name, sizeof(picked[i]));
+            }
+            const char *msg = new_disk(&cur, 1);
+            n_order = 0;
+            for (int i = 0; i < n; i++) {
+                for (int j = 0; j < n_files; j++) {
+                    if (entry[j].is_file && compare(entry[j].name, picked[i]) == 0) {
+                        order[n_order++] = j;
+                        break;
+                    }
+                }
+            }
+            if (msg && *msg) {
+                show_message(msg, 1);
+            }
+            if (n_files == 0) {
+                return 0;
+            }
+            top = 0;
+            draw_title();
+            drawn_top = -1;
+            break;
+        }
         case KEY_ESC:
             return 0;
         default: {                      // 英数字なら、その文字で始まる次の項目へ (最後まで行ったら先頭から)

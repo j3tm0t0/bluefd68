@@ -45,6 +45,9 @@ int tb_has_dirs(int id);
 int tb_get_dir(int id, char *path);
 int tb_set_dir(int id, const char *path);
 int tb_read(int id, int index, uint32_t block, int nblocks, void *buf, int len, int dma);
+int tb_create(int id, const char *name);
+int tb_append(int id, const void *buf, int len, int dma);
+int tb_create_end(int id);
 int tb_write_open(int id, int index, int slot);
 uint32_t tb_size(const struct tb_entry *e);     // 4GB 以上なら 0xffffffff
 

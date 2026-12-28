@@ -58,7 +58,7 @@ static int command(int id, const uint8_t *cdb, int cdblen, void *data, int len, 
                     break;
                 }
             } else if (phase == PHASE_DATAOUT && !got_data && len < 0) {
-                r = _iocs_s_dataouti(-len, data);
+                r = dma ? _iocs_s_dataout(-len, data) : _iocs_s_dataouti(-len, data);
                 got_data = 1;
                 if (r != 0) {
                     break;
@@ -231,6 +231,34 @@ int tb_read(int id, int index, uint32_t block, int nblocks, void *buf, int len, 
 int tb_write_open(int id, int index, int slot)
 {
     const uint8_t cdb[10] = { 0xd9, 0x40, index, slot };
+    return command_retry(id, cdb, 10, NULL, 0, 0);
+}
+
+// 今見ているフォルダに、name (32 バイトまで) のファイルを作る。同じ名前のファイルがあると中身が消える
+int tb_create(int id, const char *name)
+{
+    const uint8_t cdb[10] = { 0xd3 };
+    char buf[33];
+    int i = 0;
+    for (; i < 32 && name[i] != '\0'; i++) {
+        buf[i] = name[i];
+    }
+    for (; i < 33; i++) {
+        buf[i] = '\0';
+    }
+    return command_retry(id, cdb, 10, buf, -33, 0);
+}
+
+// 作ったファイルの終わりに len バイト (512 の倍数) を足す
+int tb_append(int id, const void *buf, int len, int dma)
+{
+    const uint8_t cdb[10] = { 0xd4, len >> 8, len };
+    return command_retry(id, cdb, 10, (void *)buf, -len, dma);
+}
+
+int tb_create_end(int id)
+{
+    const uint8_t cdb[10] = { 0xd5 };
     return command_retry(id, cdb, 10, NULL, 0, 0);
 }
 

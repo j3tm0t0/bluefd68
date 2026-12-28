@@ -127,6 +127,25 @@ get_drive_data:
     lea.l   %pc@(drive_data,%d0:w),%a0
     rts
 
+// 破損データの読み書き。イメージには破損データの印がないので、2HD なら普通の読み書きと同じ
+b_writed:
+    cmpi.w  #0x9000,%d1
+    bcs     9f
+    cmpi.w  #0x9400,%d1
+    bcs     b_write
+9:
+    move.l  %pc@(rom_iocs_org+4*0x9),%sp@-
+    rts
+
+b_readdl:
+    cmpi.w  #0x9000,%d1
+    bcs     9f
+    cmpi.w  #0x9400,%d1
+    bcs     b_read
+9:
+    move.l  %pc@(rom_iocs_org+4*0xc),%sp@-
+    rts
+
 // d2.lのシーク位置をオフセットに変換する
 get_disk_offset:
     move.l  %d2,%d0
@@ -167,8 +186,6 @@ b_seek:
 
 b_seek_common:                      // ステータスコードST0を返す
 b_readdi:
-b_writed:
-b_readdl:
     bsr     get_drive_data
     move.l  %a0@,%d0
     beq     8f                      // ディスクがない
@@ -587,7 +604,80 @@ b_format:
     cmpi.w  #0x9000,%d1
     bcs     9f                      // 2HDでない場合はROMルーチンを呼ぶ
     cmpi.w  #0x9400,%d1
-    bcs     b_seek_common           // ステータスコードを返すのみ
+    bcc     9f
+
+    // 1トラックを d2.b で埋める。d2 = セクタ長.b トラック.b サイド.b 埋めるデータ.b、a1 = 8セクタ分の ID (C,H,R,N)
+    movem.l %d1-%d4/%a1,%sp@-
+    bsr     get_drive_data
+    tst.l   %a0@
+    beq     8f                      // ディスクがない
+    move.l  %a0@,%a0
+    move.l  %d2,%d3
+    rol.l   #8,%d2
+    cmpi.b  #3,%d2
+    bne     7f                      // 1024バイト/セクタ以外は表せない
+    lsl.l   #8,%d3
+    clr.w   %d3                     // C,H,0,0
+    moveq.l #0,%d1                  // 見つけたセクタ
+    moveq.l #8-1,%d2
+1:
+    moveq.l #4-1,%d0
+2:
+    lsl.l   #8,%d4
+    move.b  %a1@+,%d4
+    dbra    %d0,2b
+    eor.l   %d3,%d4
+    cmpi.b  #3,%d4
+    bne     7f
+    lsr.l   #8,%d4
+    subq.l  #1,%d4
+    cmpi.l  #8,%d4
+    bcc     7f
+    bset    %d4,%d1
+    dbra    %d2,1b
+    cmpi.b  #0xff,%d1
+    bne     7f                      // 1-8 がそろっていない
+
+    moveq.l #0,%d2
+    swap    %d3                     // C.b H.b
+    move.b  %d3,%d2
+    cmpi.w  #2,%d2
+    bcc     7f
+    lsr.w   #8,%d3
+    cmpi.w  #77,%d3
+    bcc     7f
+    add.w   %d3,%d2
+    add.w   %d3,%d2
+    ext.l   %d2
+    moveq.l #13,%d0
+    lsl.l   %d0,%d2                 // ディスクの先頭からの位置
+    move.l  %sp@(4),%d4             // 呼ばれたときの d2
+    move.l  %a0,%d0
+    adda.l  %d2,%a0
+    move.l  #8*1024,%d3
+    move.w  %d3,%d1
+    subq.w  #1,%d1
+3:
+    move.b  %d4,%a0@+
+    dbra    %d1,3b
+    bsr     sd_write
+    bne     7f                      // SDカードに書けなかった
+    moveq.l #0,%d0
+    bra     5f
+7:
+    move.w  #0x4020,%d0             // ST0:異常終了 ST1:データエラー
+    bra     5f
+8:
+    move.w  #0x6800,%d0             // ST0:異常終了 notready
+5:
+    movem.l %sp@+,%d1-%d4/%a1
+    move.w  %d1,%sp@-
+    andi.w  #0x0300,%sp@
+    or.w    %sp@+,%d0
+    swap    %d0
+    clr.w   %d0
+    rts
+
 9:
     move.l  %pc@(rom_iocs_org+4*0xd),%sp@-
     rts

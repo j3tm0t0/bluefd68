@@ -321,6 +321,7 @@ class Tests:
                 d, c, h, r, n = w
                 pos = (c*16 + h*8 + r - 1) * 1024
                 new[d][pos:pos+n] = bytes((i*37 + j*7 + (j >> 8)) & 255 for j in range(n))
+        if saves[0]: new[0][0x20*0x4000+0x2000:0x20*0x4000+0x4000] = b"\xe5" * 8192
         r, g = self.serial(name, [("bootset 0\r", r"BOOT\r\n")], make={"W_1.XDF": x, "W_2.XDF": y}, frames=2600, args=args, internal=internal, **env)
         need(g[-1].count("SAVE") == sum(saves), g[-1])
         has(r, want, "sdcheck: done")
@@ -330,18 +331,72 @@ class Tests:
     def t_write(self):
         "FD への書き込みが、SD カードのファイルの同じ位置に入る。断られてもやり直す"
         with ThreadPoolExecutor(3) as ex:
-            for f in [ex.submit(self.saved, "write_later", dict(PIX68K_TOOLBOX_WRITE="1", PIX68K_TOOLBOX_WFAIL="3"), "write: WWEWEWW", (1, 1)),   # 書けなかった分は、次に書くときに書く
-                      ex.submit(self.saved, "write", dict(PIX68K_TOOLBOX_WRITE="1"), "write: WWWWEWW", (1, 1)),
-                      ex.submit(self.saved, "write_attn", dict(PIX68K_TOOLBOX_WRITE="1", PIX68K_TOOLBOX_ATTN="2"), "write: WWWWEWW", (1, 1))]: f.result()
+            for f in [ex.submit(self.saved, "write_later", dict(PIX68K_TOOLBOX_WRITE="1", PIX68K_TOOLBOX_WFAIL="3"), "write: WWEWEWWDFEE", (1, 1)),   # 書けなかった分は、次に書くときに書く
+                      ex.submit(self.saved, "write", dict(PIX68K_TOOLBOX_WRITE="1"), "write: WWWWEWWDFEE", (1, 1)),
+                      ex.submit(self.saved, "write_attn", dict(PIX68K_TOOLBOX_WRITE="1", PIX68K_TOOLBOX_ATTN="2"), "write: WWWWEWWDFEE", (1, 1))]: f.result()
     def t_write_off(self):
         "書き込みに対応していないファームでは、メモリだけに書き、ファイルは変わらない"
-        self.saved("write_off", {}, "write: WWWWEWW", (0, 0))
+        self.saved("write_off", {}, "write: WWWWEWWDFEE", (0, 0))
     def t_write_fail(self):
         "SD カードに書けなければ、ソフトにエラーを返す"
         x = (BUILD/"sdwrite.xdf").read_bytes()
         r, g = self.serial("write_fail", [("bootset 0\r", r"BOOT\r\n")], make={"W_1.XDF": x, "W_2.XDF": bytes(len(x))}, frames=2600, PIX68K_TOOLBOX_WRITE="2")
-        has(r, "write: EEEEEEE", "sdcheck: done")
+        has(r, "write: EEEEEEEEEEE", "sdcheck: done")
         need((r.dir/"shared/W_1.XDF").read_bytes() == x, "ファイルが変わった")
+    def t_eject(self):
+        "本体の FD ドライブのディスクを、RS-232C と F1 / F2 で出す。ないときはそう返す"
+        x = bytes(1261568)
+        self.out.joinpath("real.xdf").write_bytes(b"\x01" + x[1:])
+        fd = ["--read-only", "-0", self.out/"real.xdf"]
+        ok, no = r"OK\r\n", r"ERR no disk in the real drive (\d)\r\n"
+        make = {"a.XDF": x}
+        def ser():
+            r, g = self.serial("eject", [("eject 1\r", no), ("eject 0\r", ok), ("eject\r", r"ERR usage.*\r\n"), ("eject 2\r", r"ERR usage.*\r\n"), ("ls\r", r"OK 1\r\n"), ("exit\r", r"NORMAL BOOT\r\n")],
+                               make=make, frames=1500, args=fd, PIX68K_FDC_TRACE="1")
+            need(re.findall(r"FDC 5 (2[0-9A-F])", r.log)[:1] == ["21"], "排出の指示がない")
+        def key(k, n, want):
+            r = self.run(f"eject_{k}_{n}", make=make, press=k, frames=n, press_after=520, args=fd, PIX68K_FDC_TRACE="1"); has(r, want); return r
+        with ThreadPoolExecutor(4) as ex:
+            for f in [ex.submit(ser), ex.submit(key, "3a", 500, r"0: disk in +1: no disk"), ex.submit(key, "3a", 640, r"0: no disk +1: no disk"),
+                      ex.submit(key, "3b", 640, r"no disk in the real drive 1")]: f.result()
+    def blank(self):
+        b = bytearray(1261568)
+        b[0:98] = b"\x60\x3c\x90BLUEFD68\0\4\1\1\0\2\xc0\0\xd0\4\xfe\2\0\x08\0\2\0".ljust(43, b"\0") + b" " * 11 + b"FAT12   " + b"\x43\xfa\0\x08\x70\x21\x4e\x4f\x60\xfe\x1aThis disk has no system.\0"
+        b[1024:1027] = b[3072:3075] = b"\xfe\xff\xff"
+        return bytes(b)
+    def t_new(self):
+        "空のディスクを作る。同じ名前があれば次の番号にし、断るときは何も変えない"
+        x, on = bytes(1261568), dict(PIX68K_TOOLBOX_WRITE="1")
+        files = lambda r: {str(p.relative_to(r.dir/"shared")): p.read_bytes() for p in (r.dir/"shared").rglob("*") if p.is_file()}
+        def make():
+            m = {"a.XDF": x, "z.XDF": x, "blank01.xdf": b"x", "sub/a.XDF": x}
+            r, g = self.serial("new", [("new\r", r"OK 2 BLANK02.XDF\r\n"), ("new\r", r"OK 3 BLANK03.XDF\r\n"), ("ls\r", r"3 F BLANK03.XDF\r\n4 F z.XDF\r\nOK 5\r\n"),
+                                       ("cd sub\r", ".*OK /sub\r\n"), ("new\r", r"OK 2 BLANK01.XDF\r\n"), ("new 1\r", r"ERR usage.*\r\n"), ("exit\r", r"NORMAL BOOT\r\n")], make=m, frames=4000, **on)
+            need(files(r) == {**m, "BLANK02.XDF": self.blank(), "BLANK03.XDF": self.blank(), "sub/BLANK01.XDF": self.blank()}, "ファイルの中身が違う")
+        def refuse(name, m, err, same=True, **env):
+            r, g = self.serial(name, [("new\r", err), ("ls\r", r"OK \d+\r\n"), ("exit\r", r"NORMAL BOOT\r\n")], make=m, frames=3000, **env)
+            need(not same or files(r) == m, "ファイルが変わった"); return r
+        many = {"a.XDF": x, **{f"f{i}": b"" for i in range(99)}}
+        def ui(name, press, frames, *pats):
+            r = self.run(name, make={"a.XDF": x, "g_1.XDF": x, "g_2.XDF": x}, press=press, frames=frames, **on); has(r, *pats); return r
+        def cancel():
+            need(len(files(ui("new_cancel", f"down,{SPACE},3e,w20,esc", 560, r"0: g_1", r"1: g_2"))) == 3, "取り消したのに作った")
+        with ThreadPoolExecutor(8) as ex:
+            for f in [ex.submit(make), ex.submit(refuse, "new_off", {"a.XDF": x}, r"ERR needs a firmware.*\r\n"),
+                      ex.submit(refuse, "new_full", many, r"ERR too many files.*\r\n", **on),
+                      ex.submit(refuse, "new_fail", {"a.XDF": x}, r"ERR failed, delete BLANK01.XDF.*\r\n", False, PIX68K_TOOLBOX_NEWFAIL="409600", **on),
+                      ex.submit(ui, "new_ask", f"down,{SPACE},3e", 480, r"create a blank disk here\?", r"BLANK01.XDF"), ex.submit(cancel),
+                      ex.submit(ui, "new_done", f"down,{SPACE},3e,w20,enter", 900, r"> \[ \] BLANK01.XDF", r"0: g_1", r"1: g_2")]: f.result()
+    def t_new_use(self):
+        "作った空のディスクに、起動した OS からファイルを書ける。電源を切っても残る"
+        x = bytearray((BUILD/"sdwrite.xdf").read_bytes())
+        e = x.index(b"AUTOEXECBAT"); c = struct.unpack("<H", x[e+26:e+28])[0]
+        bat = b"ECHO OFF\r\nCOPY CONFIG.SYS B:\\\r\nCOPY AUTOEXEC.BAT B:\\\r\nDIR B:\\\r\nECHO DONE\r\n"
+        x[(c+9)*1024:(c+10)*1024] = bat.ljust(1024, b"\x1a"); x[e+28:e+32] = struct.pack("<I", len(bat))
+        r, g = self.serial("new_use", [("new\r", r"OK 1 BLANK01.XDF\r\n"), ("boot 0 1\r", r"BOOT\r\n")], make={"A.XDF": bytes(x)}, frames=3500, PIX68K_TOOLBOX_WRITE="1")
+        has(r, "DONE"); d = (r.dir/"shared/BLANK01.XDF").read_bytes()
+        i = d.index(b"AUTOEXECBAT", 5*1024, 11*1024); c, n = struct.unpack("<HI", d[i+26:i+32])
+        need(d[(c+9)*1024:(c+9)*1024+n] == bat and d[1024:3072] == d[3072:5120], "書いた内容が違う")
     def t_write_protect(self):
         "読み取り専用のディスクには書かず、読み込んでいる間、残らないことを画面に出す"
         x = (BUILD/"sdwrite.xdf").read_bytes()
@@ -353,13 +408,13 @@ class Tests:
             raise AssertionError("読み込み中の画面がない")
         with ThreadPoolExecutor(3) as ex:
             fs = [ex.submit(shown, 1, r"\n {20,}writes are not saved to SD"), ex.submit(shown, 0, r"\n {20,}writes go to the SD card"),
-                  ex.submit(self.saved, "protect", dict(PIX68K_TOOLBOX_WRITE="1", readonly=["W_1.XDF"]), "write: WWWWEWW", (0, 1))]
+                  ex.submit(self.saved, "protect", dict(PIX68K_TOOLBOX_WRITE="1", readonly=["W_1.XDF"]), "write: WWWWEWWDFEE", (0, 1))]
             for f in fs: f.result()
     def t_write_roms(self):
         "IPL ROM 1.1、1.2、1.3 (68030 と内蔵 SCSI) での書き込み"
         if ROMS is None: return "ROMS が無い"
         with ThreadPoolExecutor(3) as ex:
-            for f in [ex.submit(self.saved, f"write_{n}", dict(PIX68K_TOOLBOX_WRITE="1"), "write: WWWWEWW", (1, 1), args=["--ipl", ROMS/n, *a], internal=i) for n, a, i in
+            for f in [ex.submit(self.saved, f"write_{n}", dict(PIX68K_TOOLBOX_WRITE="1"), "write: WWWWEWWDFEE", (1, 1), args=["--ipl", ROMS/n, *a], internal=i) for n, a, i in
                       (("IPLROMXV.DAT", [], False), ("IPLROMCO.DAT", [], False), ("IPLROM30.DAT", ["--cpu", "68030", "--clock", "25"], True))]: f.result()
     def t_blank(self):
         "3 分間操作がないと画面を暗くする。キーで戻り、そのキーでは起動しない"
